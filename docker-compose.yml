@@ -1,0 +1,25 @@
+version: '3.8'
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      - ACCEPT_EULA=Y
+      - MSSQL_SA_PASSWORD=YourStrongPassword123!
+    ports:
+      - "1433:1433"
+
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      - DB_HOST=sqlserver
+      - DB_USER=sa
+      - DB_PASSWORD=YourStrongPassword123!
+      - DB_NAME=master
+      - FILE_PATH=./challenge/input/CLIENTES_IN_0425.dat
+    volumes:
+      - ./challenge/input:/app/challenge/input
+    depends_on:
+      - sqlserver
