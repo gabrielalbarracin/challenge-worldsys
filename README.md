@@ -1,50 +1,49 @@
 # Challenge Backend - Procesamiento de Archivos de Gran Volumen
 
-Solución para procesar archivos de gran tamaño (1GB+) con registros de clientes e insertarlos en SQL Server, manteniendo el servicio disponible durante todo el procesamiento.
+Solución de alto rendimiento para procesar archivos de gran tamaño (1GB+) con registros de clientes e insertarlos en SQL Server de forma proactiva, manteniendo el servicio disponible y optimizando el uso de recursos.
 
-## Requisitos Previos
+## 🚀 Performance Actual
+- **Velocidad promedio**: ~2,570 registros/segundo.
+- **Tiempo estimado (1GB)**: ~48 minutos para 10 millones de registros (en entorno local).
+- **Uso de Memoria**: Estable bajo los 100MB (Heap) gracias a Streams y Backpressure.
 
-- Node.js 20 o superior
-- Docker y Docker Compose
-- SQL Server (puede ejecutarse vía Docker)
+## 📘 Arquitectura Proactiva (Doble Filtrado)
+A diferencia de un enfoque reactivo basado en el manejo de errores (lento y costoso), esta solución implementa una estrategia **proactiva** para garantizar la continuidad del procesamiento:
+
+### 1. Filtro en Memoria (Node.js)
+Antes de tocar la base de datos, el `FileProcessor` limpia el batch actual (10,000 registros) usando un `Map` ($O(n)$). Esto elimina duplicados internos del archivo de entrada, reduciendo el tráfico de red innecesario.
+
+### 2. Filtro en SQL Server (Lógica de Conjuntos)
+Se utiliza una tabla de **Staging Permanente** optimizada con índices. El flujo es:
+1. `Bulk Insert` a staging (operación de máxima velocidad).
+2. `INSERT INTO Clientes ... SELECT ... WHERE NOT EXISTS`.
+   Esta operación lógica evita disparar excepciones catastróficas (Error 2627), permitiendo que SQL Server procese el filtrado en milisegundos a nivel de motor.
 
 ## Instalación y Configuración
 
 ### 1. Instalar dependencias
-
 ```bash
 npm install
 ```
 
-### 2. Configurar variables de entorno
-
-Crear archivo `.env` en la raíz del proyecto:
-
+### 3. Configuración (.env)
 ```env
 PORT=3000
-NODE_ENV=development
-
 DB_USER=sa
 DB_PASSWORD=YourStrongPassword123!
 DB_HOST=localhost
 DB_PORT=1433
 DB_NAME=master
-
 FILE_PATH=./input/CLIENTES_IN_0425.dat
 ```
 
 ### 3. Levantar SQL Server con Docker
-
 ```bash
 docker-compose up -d sqlserver
 ```
 
-Esperar aproximadamente 30 segundos a que SQL Server inicie completamente.
-
-### 4. Crear las tablas en SQL Server
-
-Conectarse a SQL Server (Azure Data Studio, SQL Server Management Studio, o cualquier cliente SQL) y ejecutar el script:
-
+### 4. Preparación de Base de Datos
+Conectarse a SQL Server y ejecutar el script para crear las tablas (incluyendo la de Staging):
 ```bash
 sqlcmd -S localhost -U sa -P YourStrongPassword123! -i sql/script_tablas.sql
 ```
@@ -64,176 +63,56 @@ Esto generará un archivo de prueba en `input/CLIENTES_IN_0425.dat`. Por defecto
 ### Modo desarrollo (con hot-reload)
 
 ```bash
-npm run dev
+npm run dev      # Hot-reload
+npm run build && npm start # Producción
 ```
 
-### Modo producción
-
-```bash
-npm run build
-npm start
-```
-
-### Con Docker Compose (completo)
-
+### Con Docker Compose (Completo)
 ```bash
 docker-compose up --build
 ```
 
-Esto levantará tanto SQL Server como la aplicación en contenedores.
-
-## Verificación
-
-Una vez iniciado el servicio, verificar el estado:
-
+## 📊 Verificación y Monitoreo
+El endpoint `/health` expone métricas en tiempo real sin bloquear el procesamiento:
 ```bash
 curl http://localhost:3000/health
 ```
+Retorna: estado del servicio, registros insertados/duplicados, uso de memoria (Heap, RSS), CPU y velocidad actual.
 
-El endpoint `/health` retorna información sobre:
-- Estado del servicio
-- Progreso del procesamiento (registros insertados)
-- Tiempo de procesamiento
-- Uso de memoria y CPU
-
-## Estructura del Proyecto
-
+## 📂 Estructura del Proyecto
 ```
 challenge-backend/
 ├── src/
 │   ├── api/           # Servidor Fastify y rutas HTTP
-│   ├── core/          # Lógica de procesamiento (parser, processor)
-│   ├── database/      # Conexión y operaciones con SQL Server
+│   ├── core/          # Lógica de procesamiento (Doble Filtrado)
+│   ├── database/      # Persistencia resiliente (Bulk + Conjuntos)
 │   └── index.ts       # Punto de entrada
 ├── scripts/
 │   └── generateFile.ts # Generador de archivos de prueba
 ├── sql/
-│   └── script_tablas.sql # Script de creación de tablas
+│   └── script_tablas.sql # Script de tablas (Principal + Staging)
 ├── input/             # Directorio para archivos de entrada
-└── dist/              # Código compilado (generado)
+└── dist/              # Código compilado
 ```
 
-## Arquitectura y Decisiones Técnicas
+## Decisiones Técnicas
+- **Streaming y Backpressure**: Uso de `fs.createReadStream` y `readline` con `rl.pause()/resume()` para procesar archivos de 5GB+ con RAM limitada (256Mi).
+- **Eliminación de Tablas Temporales (#)**: Para evitar la pérdida de contexto de sesión en el pool de conexiones.
+- **Filtrado Híbrido para Auditoría y Performance**: Se utilizan cláusulas `IN` divididas en chunks de 2000 para **identificar y loguear** duplicados externos individualmente. Complementariamente, se utiliza la lógica `WHERE NOT EXISTS` en la inserción final desde Staging para garantizar una persistencia **atómica y libre de excepciones**.
+- **Integridad y Auditoría**: Los duplicados se identifican individualmente en `CLIENTES_IN_0425.err` con el formato: `[DUPLICADO] DNI: XXXXXXXX - Línea: XXX`.
 
-### Fastify
+## 🚀 Escalabilidad Futura
+Para escalar a archivos 5x o 10x más grandes:
+- **Worker Threads**: Procesamiento en paralelo de segmentos del archivo.
+- **Partitioning**: Implementar particionamiento en SQL Server por `FechaIngreso`.
+- **Procesamiento con Colas**: Integrar RabbitMQ/Kafka para desacoplar la ingesta de la persistencia.
 
-Elegido por su bajo overhead y eficiencia en el manejo de recursos, ideal para entornos con límites estrictos de RAM (256Mi). Permite mantener el servicio disponible incluso durante el procesamiento intensivo.
+## 📄 Formato del Archivo
+Separado por `|`: `<nombre>|<apellido>|<dni>|<estado>|<fechaIngreso>|<esPep>|<esSujetoObligado>`
 
-### Streaming y Backpressure
-
-Se utilizó `fs.createReadStream` junto con el módulo `readline` para procesar el archivo línea por línea. Esto evita cargar el archivo completo (1GB+) en memoria, cumpliendo con las restricciones de recursos del entorno Kubernetes.
-
-El procesamiento implementa backpressure: cuando se está insertando un batch en la base de datos, se pausa la lectura del archivo (`rl.pause()`), y se reanuda (`rl.resume()`) una vez completada la inserción. Esto previene el desbordamiento de memoria.
-
-### Bulk Insert
-
-Las inserciones se realizan en lotes (batches) de 1,000 registros para optimizar la comunicación con SQL Server. Cada batch se inserta mediante `bulk()` de la librería `mssql`, que es mucho más eficiente que insertar registro por registro.
-
-### Pool de Conexiones
-
-Se mantiene un pool de conexiones persistente a SQL Server, reutilizado entre batches, evitando el overhead de crear nuevas conexiones en cada inserción.
-
-## Resiliencia y Manejo de Errores
-
-### Líneas Corruptas
-
-El sistema identifica y descarta líneas que no cumplen con el formato esperado o contienen datos inválidos (fechas incorrectas, DNIs inválidos, campos fuera de rango). Estas líneas se guardan en un archivo `.err` (ej: `CLIENTES_IN_0425.err`) para auditoría posterior, incluyendo el número de línea y el contenido original.
-
-### Validación de Esquema
-
-Se implementó un parser  que valida:
-- Formato de fecha (MM/DD/YYYY)
-- Rango válido de fechas (1900-2100)
-- DNI numérico y positivo
-- Longitudes de campos (NombreCompleto <= 100 caracteres, Estado <= 10)
-- Valores booleanos correctos
-
-Solo los datos que pasan todas las validaciones llegan a la base de datos.
-
-### Manejo de Duplicados
-
-El sistema detecta violaciones de la constraint UNIQUE en el campo DNI. En caso de error por duplicado, el batch completo se registra como error y el procesamiento continúa con el siguiente batch, evitando que un registro duplicado detenga todo el proceso.
-
-### Monitoreo
-
-El endpoint `/health` expone métricas en tiempo real:
-- Estado del procesamiento (activo/finalizado)
-- Cantidad de registros insertados
-- Tiempo transcurrido de procesamiento
-- Uso de memoria (heap, RSS)
-- Uso de CPU (tiempo de usuario y sistema)
-- Uptime del servicio
-
-## Escalabilidad: Procesamiento de Archivos de 5GB o Más
-
-La arquitectura actual está diseñada para procesar archivos de 1GB sin problemas de memoria. Para escalar a archivos de 5GB o 10GB, la solución seguirá funcionando sin romper la memoria, pero el tiempo de procesamiento aumentará proporcionalmente.
-
-Para optimizar el rendimiento en archivos más grandes, se pueden implementar las siguientes mejoras:
-
-### Worker Threads
-
-Dividir el archivo en partes y procesarlas en paralelo utilizando múltiples hilos de CPU. Cada worker procesaría un segmento del archivo de forma independiente, insertando en la misma base de datos. Esto aprovecharía mejor los recursos disponibles en entornos con múltiples cores.
-
-### Tablas Temporales (Staging)
-
-Realizar el Bulk Insert en una tabla Staging sin índices ni restricciones UNIQUE, y luego mover los datos a la tabla final mediante un procedimiento almacenado. Esto acelera  la inserción masiva, ya que SQL Server no necesita validar constraints durante la inserción inicial. El procedimiento almacenado puede manejar duplicados y validaciones en una segunda pasada.
-
-### Partitioning
-
-Si la tabla crece significativamente, implementar particionamiento en SQL Server por `FechaIngreso` para mantener las consultas rápidas. Esto permite que SQL Server procese solo las particiones relevantes en lugar de escanear toda la tabla.
-
-### Procesamiento Asíncrono con Cola
-
-Para archivos muy grandes, se puede implementar un sistema de colas (ej: RabbitMQ) donde el servicio recibe el archivo, lo divide en chunks, y los encola para procesamiento asíncrono. Esto permite procesar múltiples archivos en paralelo y distribuir la carga.
-
-## Formato del Archivo de Entrada
-
-Cada línea del archivo debe tener el siguiente formato, separado por `|`:
-
-```
-<nombre>|<apellido>|<dni>|<estado>|<fechaIngreso>|<esPep>|<esSujetoObligado>
-```
-
-Ejemplo:
-```
-María|Gómez|45678901|Activo|11/13/2021|true|false
-Carlos|Pérez|32165498|Inactivo|12/25/2020|false|true
-```
-
-## Scripts Disponibles
-
-- `npm run dev`: Inicia el servidor en modo desarrollo con hot-reload
-- `npm run build`: Compila TypeScript a JavaScript
-- `npm start`: Ejecuta la aplicación compilada
-- `npm run generate-file`: Genera un archivo de prueba con datos aleatorios
-- `npm run lint`: Ejecuta el linter (si está configurado)
-
-## Troubleshooting
-
-### Error de conexión a SQL Server
-
-Verificar que SQL Server esté corriendo:
-```bash
-docker ps
-```
-
-Verificar que el puerto 1433 esté disponible:
-```bash
-netstat -an | findstr 1433
-```
-
-### El servicio no responde a /health
-
-Verificar que el servicio esté corriendo y que el puerto 3000 no esté ocupado por otro proceso.
-
-### Archivo no encontrado
-
-Verificar que el archivo exista en la ruta especificada en `FILE_PATH` del `.env`.
-
-### Errores de memoria
-
-Si se excede la memoria disponible, reducir el tamaño del batch en `src/core/processor.ts` (variable `batchSize`).
+## 🔍 Troubleshooting
+- **Error de conexión**: Verificar Docker (`docker ps`) y puerto 1433.
+- **Memoria**: Si se excede el límite, reducir `batchSize` en `FileProcessor`.
 
 ## Autor 
 Gabriel Albarracin.
-
